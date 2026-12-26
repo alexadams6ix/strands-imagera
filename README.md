@@ -1,0 +1,83 @@
+# strands-imagera
+
+Tools that let a [Strands](https://strandsagents.com) agent make images, videos, voices, music and 3D models with the
+[Imagera API](https://platform.imagera.ai/docs). One key reaches more than 400 models. We make both the API and this package.
+
+The agent finds a model, reads which inputs it takes, sees the price and runs it. You set one budget, and a run that would go
+over it is never started.
+
+## Install
+
+```bash
+pip install "strands-agents[openai]" git+https://github.com/alexadams6ix/strands-imagera
+export IMAGERA_API_KEY=ima_sk_test_...
+```
+
+Create the key at [platform.imagera.ai/keys](https://platform.imagera.ai/keys). A **Test** key is free: every run answers with a
+sample file and nothing is charged.
+
+## Use it
+
+```python
+from strands import Agent
+from strands_imagera import ImageraTools
+
+media = ImageraTools(budget_usd=0.50)
+
+agent = Agent(tools=media.tools)
+agent("Make a square picture of a paper boat in the rain with z-image. Give me the link and the price.")
+
+print(media.spent_usd)
+```
+
+The agent runs on whatever model you use with Strands today.
+
+| Tool | What the agent does with it |
+|---|---|
+| `find_media_models` | lists models for images, video, audio or 3D, cheapest first |
+| `describe_media_model` | reads the inputs of one model |
+| `generate_media` | asks the price, runs the model, returns links to the files |
+| `get_media_run` | looks up a run that took longer than `wait_seconds` |
+
+## What it can spend
+
+`budget_usd` is the most all runs of one `ImageraTools` object may cost together. It is 1 dollar unless you change it. The price
+comes from the API before each run, for the exact inputs. Failed runs cost nothing and are taken off the total.
+
+You can also give the key its own spending cap when you create it. That one holds even if your program forgets.
+
+If the line drops while a run is being sent, the request is repeated under the same idempotency key, so it is charged once.
+
+## Let Imagera run the agent's own model too
+
+The same key works for chat models, through the OpenAI provider that Strands already has. This needs a live key with a balance;
+Test keys cover media only.
+
+```python
+import os
+from strands.models.openai import OpenAIModel
+
+model = OpenAIModel(
+    client_args={"api_key": os.environ["IMAGERA_API_KEY"], "base_url": "https://api.imagera.ai/llm/v1"},
+    model_id="deepseek/deepseek-v4.1-flash",
+    params={"max_tokens": 4000},
+)
+agent = Agent(model=model, tools=media.tools)
+```
+
+Set `max_tokens` yourself. Without it a reply stops at 4,096 tokens. Models and prices: [imagera.ai/llm-api](https://imagera.ai/llm-api).
+
+## TypeScript
+
+There is no TypeScript package. [`examples/agent.ts`](examples/agent.ts) does the same for one model, with our npm client
+`imagera`.
+
+## Good to know
+
+- Files are kept in your Imagera library. Videos are deleted there after 7 to 90 days, depending on your plan, so download
+  what you want to keep.
+- Inputs that take a picture or a clip want a public link. `POST /v1/files` in the
+  [API docs](https://platform.imagera.ai/docs/files) turns a file of yours into one.
+- The tests run against a stand-in for the API: `pip install -e ".[dev]" && pytest`.
+
+MIT licence. Questions: [open an issue](https://github.com/alexadams6ix/strands-imagera/issues).
