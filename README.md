@@ -19,18 +19,30 @@ sample file and nothing is charged.
 ## Use it
 
 ```python
+import os
 from strands import Agent
+from strands.models.openai import OpenAIModel
 from strands_imagera import ImageraTools
 
+# The model that talks to you. Any model Strands supports will do; this one runs on the same key.
+model = OpenAIModel(
+    client_args={"api_key": os.environ["IMAGERA_API_KEY"], "base_url": "https://api.imagera.ai/llm/v1"},
+    model_id="deepseek/deepseek-v4.1-flash",
+    params={"max_tokens": 4000},
+)
 media = ImageraTools(budget_usd=0.50)
 
-agent = Agent(tools=media.tools)
+agent = Agent(model=model, tools=media.tools)
 agent("Make a square picture of a paper boat in the rain with z-image. Give me the link and the price.")
 
 print(media.spent_usd)
 ```
 
-The agent runs on whatever model you use with Strands today.
+Already using another model with Strands? Keep it and pass only the tools. If you name no model at all, Strands asks Amazon
+Bedrock, which needs AWS credentials.
+
+The language model above needs a live key with a balance. Test keys cover media only, so with a Test key take a model from
+somewhere else.
 
 | Tool | What the agent does with it |
 |---|---|
@@ -48,24 +60,10 @@ You can also give the key its own spending cap when you create it. That one hold
 
 If the line drops while a run is being sent, the request is repeated under the same idempotency key, so it is charged once.
 
-## Let Imagera run the agent's own model too
+## Language models on the same key
 
-The same key works for chat models, through the OpenAI provider that Strands already has. This needs a live key with a balance;
-Test keys cover media only.
-
-```python
-import os
-from strands.models.openai import OpenAIModel
-
-model = OpenAIModel(
-    client_args={"api_key": os.environ["IMAGERA_API_KEY"], "base_url": "https://api.imagera.ai/llm/v1"},
-    model_id="deepseek/deepseek-v4.1-flash",
-    params={"max_tokens": 4000},
-)
-agent = Agent(model=model, tools=media.tools)
-```
-
-Set `max_tokens` yourself. Without it a reply stops at 4,096 tokens. Models and prices: [imagera.ai/llm-api](https://imagera.ai/llm-api).
+Strands reaches them through its OpenAI provider, as in the example above. Set `max_tokens` yourself: without it a reply stops at
+4,096 tokens. Models and prices: [imagera.ai/llm-api](https://imagera.ai/llm-api).
 
 ## TypeScript
 
