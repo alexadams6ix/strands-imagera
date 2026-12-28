@@ -36,7 +36,7 @@ class ImageraError(Exception):
 class ImageraTools:
     """Four tools for an agent: find a model, read its inputs, run it, look up a run.
 
-    Every run is priced before it starts. A run that would take the total past ``budget_usd`` is refused, and
+    Every run is priced before it starts. A run that could take the total past ``budget_usd`` is refused, and
     nothing is charged for it. Failed runs cost nothing and give their share of the budget back.
 
     Args:
@@ -62,6 +62,7 @@ class ImageraTools:
         self.spent_usd = 0.0
         self._wait_seconds = wait_seconds
         self._lock = threading.Lock()
+        self._open: dict[str, tuple[float, float]] = {}  # runs whose end is not known yet: id -> (price, set aside)
         self._http = client or httpx.Client(timeout=httpx.Timeout(_HOLD_SECONDS + 30, connect=10))
         self._headers = {"Authorization": f"Key {key}", "User-Agent": f"strands-imagera/{__version__}"}
 
@@ -127,8 +128,11 @@ class ImageraTools:
             input: The model's inputs as named by describe_media_model, for example {"prompt": "a paper boat"}.
         """
         path = quote(model, safe="")
-        usd = float(self._call("POST", f"/v1/estimate/{path}", json=input)["usd"])
-        self._reserve(usd)
+        price = self._call("POST", f"/v1/estimate/{path}", json=input)
+        usd = float(price["usd"])
+        # A backup server may finish the run at a higher price, never above held_usd. The budget has to hold that too.
+        most = float(price.get("held_usd") or usd)
+        self._reserve(usd, most)
         try:
             run = self._call(
                 "POST",
@@ -138,9 +142,10 @@ class ImageraTools:
             )
         except ImageraError as error:
             if error.refused:  # without an answer the run may be going: its price stays counted
-                self._release(usd)
+                self._change(-most)
             raise
         run_id = run["request_id"]
+        self._open[run_id] = (usd, most)
         status = run["status"]
         give_up = time.monotonic() + self._wait_seconds
         while status not in _FINISHED:
@@ -153,9 +158,7 @@ class ImageraTools:
                 }
             time.sleep(_POLL_SECONDS)
             status = self._call("GET", f"/v1/queue/requests/{run_id}/status")["status"]
-        if status != "COMPLETED":
-            self._release(usd)
-        return {**self._read(run_id, status), "usd": usd}
+        return self._read(run_id, status)
 
     @tool
     def get_media_run(self, request_id: str) -> dict[str, Any]:
@@ -172,29 +175,41 @@ class ImageraTools:
 
     def _read(self, run_id: str, status: str) -> dict[str, Any]:
         if status != "COMPLETED":
+            self._settle(run_id, 0.0)
             raise ImageraError(f"The run {run_id} ended as {status}. It was not charged.", status)
         result = self._call("GET", f"/v1/queue/requests/{run_id}")
+        usd = self._settle(run_id, (result.get("cost") or {}).get("usd"))
         files = [
             {"kind": kind, "url": item["url"]}
             for field, kind in (("images", "image"), ("videos", "video"), ("audio", "audio"), ("files", "file"))
             for item in result.get(field) or []
         ]
-        return {"status": status, "request_id": run_id, "files": files}
+        return {"status": status, "request_id": run_id, "files": files, "usd": usd}
 
-    def _reserve(self, usd: float) -> None:
+    def _reserve(self, usd: float, most: float) -> None:
         with self._lock:
             left = self.budget_usd - self.spent_usd
-            if usd > left + 1e-9:
+            if most > left + 1e-9:
+                backup = f", up to ${most:.4f} if a backup server has to finish it," if most > usd else ""
                 raise ImageraError(
-                    f"This run costs ${usd:.4f} and ${max(left, 0):.4f} of the ${self.budget_usd:.2f} budget is left. "
-                    "Nothing was started. Use a cheaper model or setting, or ask the user.",
+                    f"This run costs ${usd:.4f}{backup} and ${max(left, 0):.4f} of the ${self.budget_usd:.2f} budget is "
+                    "left. Nothing was started. Use a cheaper model or setting, or ask the user.",
                     "over_budget",
                 )
-            self.spent_usd += usd
+            self.spent_usd += most
 
-    def _release(self, usd: float) -> None:
+    def _change(self, usd: float) -> None:
         with self._lock:
-            self.spent_usd = max(0.0, self.spent_usd - usd)
+            self.spent_usd = max(0.0, self.spent_usd + usd)
+
+    def _settle(self, run_id: str, cost: float | None) -> float | None:
+        """Puts what the run really cost in the place of what was set aside for it."""
+        price, most = self._open.pop(run_id, (None, None))
+        if most is None:
+            return cost
+        cost = price if cost is None else float(cost)
+        self._change(cost - most)
+        return cost
 
     def _call(self, method: str, path: str, *, headers: dict[str, str] | None = None, **request: Any) -> Any:
         """One request, repeated when the line drops or the API is busy. A submit repeats with the same key."""

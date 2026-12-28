@@ -54,7 +54,8 @@ somewhere else.
 ## What it can spend
 
 `budget_usd` is the most all runs of one `ImageraTools` object may cost together. It is 1 dollar unless you change it. The price
-comes from the API before each run, for the exact inputs. Failed runs cost nothing and are taken off the total.
+comes from the API before each run, for the exact inputs. When a provider fails, a backup server can finish the run at a higher
+price; the budget counts that higher price until the run is over. Failed runs cost nothing and are taken off the total.
 
 You can also give the key its own spending cap when you create it. That one holds even if your program forgets.
 

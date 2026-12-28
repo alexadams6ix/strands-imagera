@@ -16,8 +16,9 @@ BOAT = {"prompt": "a paper boat"}
 class FakeApi:
     """Answers like api.imagera.ai and keeps every request."""
 
-    def __init__(self, *, usd=0.008, statuses=("COMPLETED",), submit=None):
-        self.usd, self.statuses, self.submit, self.seen = usd, list(statuses), submit, []
+    def __init__(self, *, usd=0.008, held_usd=None, costs=(), statuses=("COMPLETED",), submit=None):
+        self.usd, self.held_usd, self.costs = usd, held_usd, list(costs)
+        self.statuses, self.submit, self.seen = list(statuses), submit, []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.seen.append(request)
@@ -32,14 +33,17 @@ class FakeApi:
         if path == "/v1/models/z-image":
             return httpx.Response(200, json={"id": "z-image", "name": "Z-Image", "input_schema": {"type": "object"}})
         if path.startswith("/v1/estimate/"):
-            return httpx.Response(200, json={"usd": self.usd, "currency": "usd"})
+            reserve = {"held_usd": self.held_usd} if self.held_usd else {}
+            return httpx.Response(200, json={"usd": self.usd, "currency": "usd", **reserve})
         if path == "/v1/queue/z-image":
             if self.submit:
                 return self.submit(request)
             return httpx.Response(202, json={"request_id": "req_1", "status": self.statuses.pop(0)})
         if path.endswith("/status"):
             return httpx.Response(200, json={"request_id": "req_1", "status": self.statuses.pop(0)})
-        return httpx.Response(200, json={"request_id": "req_1", "images": [{"url": "https://files.example/boat.png"}]})
+        cost = {"cost": {"usd": self.costs.pop(0), "status": "settled"}} if self.costs else {}
+        images = [{"url": "https://files.example/boat.png"}]
+        return httpx.Response(200, json={"request_id": "req_1", "images": images, **cost})
 
     def sent(self, path):
         return [r for r in self.seen if r.url.path == path]
@@ -88,6 +92,21 @@ def test_a_run_past_the_budget_is_never_submitted():
     assert len(api.sent("/v1/queue/z-image")) == 2
 
 
+def test_the_budget_holds_the_price_of_a_backup_server():
+    api = FakeApi(usd=0.25, held_usd=0.4, costs=[0.25, 0.4])
+    media = make(api, budget_usd=0.3)
+    with pytest.raises(
+        ImageraError, match=r"costs \$0\.2500, up to \$0\.4000 if a backup server has to finish it, and"
+    ):
+        media.generate_media(model="z-image", input=BOAT)
+    assert not api.sent("/v1/queue/z-image")
+    media.budget_usd = 1.0
+    assert media.generate_media(model="z-image", input=BOAT)["usd"] == media.spent_usd == 0.25
+    api.statuses = ["COMPLETED"]
+    assert media.generate_media(model="z-image", input=BOAT)["usd"] == 0.4
+    assert media.spent_usd == pytest.approx(0.65)
+
+
 def test_a_failed_run_gives_its_share_back():
     media = make(FakeApi(statuses=["IN_QUEUE", "FAILED"]))
     with pytest.raises(ImageraError, match="was not charged"):
@@ -134,13 +153,16 @@ def test_without_an_answer_the_price_stays_counted():
 
 
 def test_a_long_run_hands_back_its_id():
-    api = FakeApi(statuses=["IN_PROGRESS"] * 9 + ["COMPLETED"])
+    api = FakeApi(usd=0.5, held_usd=0.9, costs=[0.5, 0.5], statuses=["IN_PROGRESS"] * 9)
     media = make(api, wait_seconds=-1)
     pending = media.generate_media(model="z-image", input=BOAT)
     assert pending["status"] == "IN_PROGRESS" and pending["request_id"] == "req_1"
     assert media.get_media_run(request_id="req_1") == {"status": "IN_PROGRESS", "request_id": "req_1"}
-    api.statuses = ["COMPLETED"]
-    assert media.get_media_run(request_id="req_1")["files"][0]["kind"] == "image"
+    assert media.spent_usd == 0.9
+    for _ in range(2):  # the second look must not count anything again
+        api.statuses = ["COMPLETED"]
+        assert media.get_media_run(request_id="req_1")["files"][0]["kind"] == "image"
+        assert media.spent_usd == 0.5
 
 
 def test_no_key_is_said_at_once(monkeypatch):
