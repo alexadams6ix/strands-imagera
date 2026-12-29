@@ -21,6 +21,8 @@ KEYS_URL = "https://platform.imagera.ai/keys"
 _FINISHED = {"COMPLETED", "FAILED", "CANCELLED"}
 _ATTEMPTS = 3
 _HOLD_SECONDS = 50  # how long the API keeps a submit open while the run finishes
+# When the line drops, that submit is still held, and the same key is refused until it ends: 12 looks, 5 seconds apart.
+_CONFLICT_ATTEMPTS, _CONFLICT_PAUSE = 12, 5
 _POLL_SECONDS = 3.0
 
 
@@ -184,6 +186,8 @@ class ImageraTools:
             for field, kind in (("images", "image"), ("videos", "video"), ("audio", "audio"), ("files", "file"))
             for item in result.get(field) or []
         ]
+        # What a model makes beside its result when asked, such as last_frame or usdz_model.
+        files += [{"kind": name, "url": item["url"]} for name, item in (result.get("extras") or {}).items()]
         return {"status": status, "request_id": run_id, "files": files, "usd": usd}
 
     def _reserve(self, usd: float, most: float) -> None:
@@ -213,23 +217,27 @@ class ImageraTools:
 
     def _call(self, method: str, path: str, *, headers: dict[str, str] | None = None, **request: Any) -> Any:
         """One request, repeated when the line drops or the API is busy. A submit repeats with the same key."""
-        for attempt in range(1, _ATTEMPTS + 1):
+        for attempt in range(1, _CONFLICT_ATTEMPTS + 1):
             try:
                 reply = self._http.request(
                     method, API_URL + path, headers={**self._headers, **(headers or {})}, **request
                 )
             except httpx.TransportError as error:
-                if attempt == _ATTEMPTS:
+                if attempt >= _ATTEMPTS:
                     raise ImageraError(f"No answer from the Imagera API: {error}") from error
                 time.sleep(attempt)
                 continue
             if reply.is_success:
                 return reply.json()
-            if attempt < _ATTEMPTS and (reply.status_code == 429 or reply.status_code >= 500):
-                after = reply.headers.get("Retry-After", "")
-                time.sleep(min(float(after), 30) if after.isdigit() else attempt)
-                continue
-            raise _refusal(reply)
+            error = _refusal(reply)
+            held = error.code == "idempotency_conflict"
+            # A spending limit also answers 429, but it stays until the day or the month ends.
+            busy = (reply.status_code == 429 and error.code != "spend_limit_exceeded") or reply.status_code >= 500
+            if not (held or busy) or attempt >= (_CONFLICT_ATTEMPTS if held else _ATTEMPTS):
+                raise error
+            after = reply.headers.get("Retry-After", "")
+            pause = min(float(after), 30) if after.isdigit() else attempt
+            time.sleep(max(pause, _CONFLICT_PAUSE) if held else pause)
         raise AssertionError("unreachable")
 
 
@@ -248,4 +256,7 @@ def _refusal(reply: httpx.Response) -> ImageraError:
         problem = {}
     text = problem.get("detail") or problem.get("title") or f"HTTP {reply.status_code}"
     fields = [f"{e.get('path') or 'input'}: {e.get('message')}" for e in problem.get("errors") or []]
-    return ImageraError(" ".join([text, *fields]), problem.get("code"), refused=reply.status_code < 500)
+    code = problem.get("code")
+    # A conflict means that the first submit is still open, so its run may be going.
+    refused = reply.status_code < 500 and code != "idempotency_conflict"
+    return ImageraError(" ".join([text, *fields]), code, refused=refused)

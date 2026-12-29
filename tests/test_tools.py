@@ -19,6 +19,7 @@ class FakeApi:
     def __init__(self, *, usd=0.008, held_usd=None, costs=(), statuses=("COMPLETED",), submit=None):
         self.usd, self.held_usd, self.costs = usd, held_usd, list(costs)
         self.statuses, self.submit, self.seen = list(statuses), submit, []
+        self.extras = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.seen.append(request)
@@ -43,7 +44,7 @@ class FakeApi:
             return httpx.Response(200, json={"request_id": "req_1", "status": self.statuses.pop(0)})
         cost = {"cost": {"usd": self.costs.pop(0), "status": "settled"}} if self.costs else {}
         images = [{"url": "https://files.example/boat.png"}]
-        return httpx.Response(200, json={"request_id": "req_1", "images": images, **cost})
+        return httpx.Response(200, json={"request_id": "req_1", "images": images, **self.extras, **cost})
 
     def sent(self, path):
         return [r for r in self.seen if r.url.path == path]
@@ -79,6 +80,47 @@ def test_a_run_is_priced_then_submitted_once_with_a_key():
     assert submit.headers["Idempotency-Key"]
     assert submit.headers["Prefer"].startswith("wait=")
     assert submit.headers["Authorization"] == "Key ima_sk_test_example"
+
+
+def test_a_submit_whose_line_dropped_is_found_again_and_stays_counted():
+    conflict = httpx.Response(409, json={"detail": "Still open.", "code": "idempotency_conflict"})
+    answers = [conflict] * 11 + [httpx.Response(202, json={"request_id": "req_1", "status": "COMPLETED"})]
+
+    def submit(request):
+        if len(api.sent("/v1/queue/z-image")) == 1:
+            raise httpx.ReadTimeout("The line dropped.")
+        return answers.pop(0)
+
+    api = FakeApi(submit=submit)
+    answers.pop(0)  # the dropped line was the first of the twelve looks
+    media = make(api)
+    assert media.generate_media(model="z-image", input=BOAT)["files"]
+    assert len({r.headers["Idempotency-Key"] for r in api.sent("/v1/queue/z-image")}) == 1
+    assert media.spent_usd == 0.008
+
+    media = make(FakeApi(submit=lambda request: conflict))
+    with pytest.raises(ImageraError, match="Still open."):
+        media.generate_media(model="z-image", input=BOAT)
+    assert media.spent_usd == 0.008  # the run may be going, so its price stays counted
+
+
+def test_a_spending_limit_is_not_asked_again():
+    limit = httpx.Response(429, json={"detail": "Past your limit.", "code": "spend_limit_exceeded"})
+    api = FakeApi(submit=lambda request: limit)
+    media = make(api)
+    with pytest.raises(ImageraError, match="Past your limit."):
+        media.generate_media(model="z-image", input=BOAT)
+    assert len(api.sent("/v1/queue/z-image")) == 1 and media.spent_usd == 0
+
+
+def test_files_beside_the_result_are_handed_on():
+    api = FakeApi()
+    api.extras = {"extras": {"last_frame": {"url": "https://files.example/last.png"}}}
+    files = make(api).generate_media(model="z-image", input=BOAT)["files"]
+    assert files == [
+        {"kind": "image", "url": "https://files.example/boat.png"},
+        {"kind": "last_frame", "url": "https://files.example/last.png"},
+    ]
 
 
 def test_a_run_past_the_budget_is_never_submitted():
