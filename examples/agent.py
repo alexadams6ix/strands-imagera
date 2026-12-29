@@ -10,7 +10,7 @@ from strands_imagera import ImageraTools
 model = OpenAIModel(
     client_args={"api_key": os.environ["IMAGERA_API_KEY"], "base_url": "https://api.imagera.ai/llm/v1"},
     model_id="deepseek/deepseek-v4.1-flash",
-    params={"max_tokens": 4000},
+    params={"max_tokens": 8000},
 )
 media = ImageraTools(budget_usd=0.50)
 

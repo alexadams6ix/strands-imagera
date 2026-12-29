@@ -28,7 +28,7 @@ from strands_imagera import ImageraTools
 model = OpenAIModel(
     client_args={"api_key": os.environ["IMAGERA_API_KEY"], "base_url": "https://api.imagera.ai/llm/v1"},
     model_id="deepseek/deepseek-v4.1-flash",
-    params={"max_tokens": 4000},
+    params={"max_tokens": 8000},
 )
 media = ImageraTools(budget_usd=0.50)
 
@@ -59,7 +59,11 @@ price; the budget counts that higher price until the run is over. Failed runs co
 
 You can also give the key its own spending cap when you create it. That one holds even if your program forgets.
 
-If the line drops while a run is being sent, the request is repeated under the same idempotency key, so it is charged once.
+If the line drops while a run is being sent, the request is repeated under the same idempotency key, so it is charged once. When
+no answer comes at all, the price stays counted, and the agent is told to call the tool again with the same input: that finds
+the same run. Once a run has started, trouble on the line never looks like a failed run; the agent gets the id to ask again.
+
+The budget covers media only. A language model on the same key is billed for itself.
 
 ## Language models on the same key
 
@@ -68,11 +72,13 @@ Strands reaches them through its OpenAI provider, as in the example above. Set `
 
 ## TypeScript
 
-There is no TypeScript package. [`examples/agent.ts`](examples/agent.ts) does the same for one model, with our npm client
-`imagera`.
+There is no TypeScript package. [`examples/agent.ts`](examples/agent.ts) is one tool for one model with a price limit
+per picture, with our npm client `imagera`.
 
 ## Good to know
 
+- A link opens the file for everybody who has it, for up to 365 days. It becomes part of the conversation, so the language model
+  and your traces see it too.
 - Files are kept in your Imagera library. Videos are deleted there after 7 to 90 days, depending on your plan, so download
   what you want to keep.
 - Inputs that take a picture or a clip want a public link. `POST /v1/files` in the

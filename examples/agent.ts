@@ -16,8 +16,9 @@ const makePicture = tool({
     aspect_ratio: z.enum(['1:1', '4:3', '3:4', '16:9', '9:16']).default('1:1'),
   }),
   callback: async (input) => {
-    const { usd } = await imagera.pricing.estimate('z-image', input)
-    if (usd > MAX_USD) return `Not started: this picture costs $${usd}, the limit is $${MAX_USD}.`
+    // held_usd is what a backup server may cost at most. It is missing when it equals usd.
+    const { usd, held_usd: most = usd } = await imagera.pricing.estimate('z-image', input)
+    if (most > MAX_USD) return `Not started: this picture can cost $${most}, the limit is $${MAX_USD}.`
     const result = await imagera.subscribe('z-image', input, { idempotencyKey: crypto.randomUUID() })
     return { url: result.images?.[0]?.url ?? null, usd }
   },
@@ -28,7 +29,7 @@ const model = new OpenAIModel({
   apiKey: process.env.IMAGERA_API_KEY,
   clientConfig: { baseURL: 'https://api.imagera.ai/llm/v1' },
   modelId: 'deepseek/deepseek-v4.1-flash',
-  maxTokens: 4000,
+  maxTokens: 8000,
 })
 
 const agent = new Agent({ model, tools: [makePicture] })
