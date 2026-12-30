@@ -15,7 +15,7 @@ import httpx
 from strands import ToolContext, tool
 
 __all__ = ["ImageraError", "ImageraTools"]
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 API_URL = "https://api.imagera.ai"
 KEYS_URL = "https://platform.imagera.ai/keys"
@@ -75,7 +75,7 @@ class ImageraTools:
         wait_seconds: float = 600,
         client: httpx.Client | None = None,
     ) -> None:
-        key = (api_key or os.environ.get("IMAGERA_API_KEY", "")).strip()
+        key = (os.environ.get("IMAGERA_API_KEY", "") if api_key is None else api_key).strip()
         if not key:
             raise ValueError(f"Set IMAGERA_API_KEY or pass api_key. Create a key at {KEYS_URL}")
         if not (budget_usd >= 0 and wait_seconds >= 0):

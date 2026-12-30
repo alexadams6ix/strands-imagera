@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "strands-imagera"
-version = "0.1.0"
+version = "0.1.1"
 description = "Imagera's image, video, audio and 3D models as tools for Strands agents"
 readme = "README.md"
 license = "MIT"

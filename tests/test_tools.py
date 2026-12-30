@@ -385,6 +385,12 @@ def test_no_key_is_said_at_once(monkeypatch):
         ImageraTools()
 
 
+def test_an_empty_key_is_never_replaced_by_the_one_of_the_environment(monkeypatch):
+    monkeypatch.setenv("IMAGERA_API_KEY", "ima_sk_test_" + "0" * 64)
+    with pytest.raises(ValueError, match="platform.imagera.ai/keys"):
+        ImageraTools(api_key="")
+
+
 def test_an_agent_sees_four_tools_and_can_call_them():
     media = make(FakeApi())
     model = OpenAIModel(client_args={"api_key": "unused"}, model_id="unused")
