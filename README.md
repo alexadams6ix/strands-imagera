@@ -9,7 +9,7 @@ over it is never started.
 ## Install
 
 ```bash
-pip install "strands-agents[openai]" git+https://github.com/alexadams6ix/strands-imagera
+pip install "strands-agents[openai]" strands-imagera
 export IMAGERA_API_KEY=ima_sk_test_...
 ```
 
